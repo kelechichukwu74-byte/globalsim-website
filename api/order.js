@@ -1,3 +1,4 @@
+
 const SUPABASE_URL =
   process.env.SUPABASE_URL ||
   "https://rfitbmkizfmwfqqskwhy.supabase.co";
@@ -20,89 +21,87 @@ const VALID_SERVERS = new Set([
   "usa-server-2"
 ]);
 
-function enc(value) {
-  return encodeURIComponent(String(value ?? ""));
-}
+const enc = value =>
+  encodeURIComponent(String(value ?? "").trim());
 
-function num(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : 0;
-}
+const clean = value =>
+  String(value ?? "").trim();
 
-function clean(value) {
-  return String(value ?? "").trim();
-}
+const num = value => {
+  const result = Number(value);
+  return Number.isFinite(result) ? result : 0;
+};
 
-function sameText(a, b) {
-  return clean(a).toLowerCase() === clean(b).toLowerCase();
-}
+const sameText = (a, b) =>
+  clean(a).toLowerCase() === clean(b).toLowerCase();
 
 function isUuid(value) {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     clean(value)
   );
 }
 
-/* =========================================================
-   SUPABASE
-========================================================= */
-
-async function supabase(path, options = {}) {
-  if (!SUPABASE_SERVICE_ROLE_KEY) {
-    throw new Error(
-      "SUPABASE_SERVICE_ROLE_KEY is not configured."
-    );
-  }
-
-  const response = await fetch(
-    `${SUPABASE_URL}/rest/v1/${path}`,
-    {
-      ...options,
-      headers: {
-        apikey: SUPABASE_SERVICE_ROLE_KEY,
-        Authorization:
-          `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        ...(options.headers || {})
-      }
-    }
-  );
-
+async function requestJson(url, options = {}) {
+  const response = await fetch(url, options);
   const text = await response.text();
 
-  let data = null;
-
+  let data;
   try {
-    data = text ? JSON.parse(text) : null;
+    data = text ? JSON.parse(text) : {};
   } catch {
-    data = text;
+    data = { message: text };
   }
 
   if (!response.ok) {
+    const details = Array.isArray(data?.errors)
+      ? data.errors.map(error =>
+          typeof error === "string"
+            ? error
+            : error?.message || JSON.stringify(error)
+        ).join("; ")
+      : "";
+
     throw new Error(
+      details ||
       data?.message ||
-        data?.error ||
-        data?.hint ||
-        `Supabase returned HTTP ${response.status}.`
+      data?.error ||
+      `Request failed with HTTP ${response.status}.`
     );
   }
 
   return data;
 }
 
-/* =========================================================
-   SURE VERIFICATION
-========================================================= */
+async function supabase(path, options = {}) {
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    throw new Error(
+      "SUPABASE_SERVICE_ROLE_KEY is missing in Vercel."
+    );
+  }
+
+  return requestJson(
+    `${SUPABASE_URL}/rest/v1/${path}`,
+    {
+      ...options,
+      headers: {
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ...(options.headers || {})
+      }
+    }
+  );
+}
 
 async function sureRequest(path, options = {}) {
   if (!SURE_API_KEY) {
     throw new Error(
-      "SureVerification API key is not configured."
+      "SureVerification API key is missing in Vercel."
     );
   }
 
-  const response = await fetch(
+  return requestJson(
     `${SURE_BASE_URL}${path}`,
     {
       ...options,
@@ -114,101 +113,42 @@ async function sureRequest(path, options = {}) {
       }
     }
   );
-
-  const text = await response.text();
-
-  let data = null;
-
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = text;
-  }
-
-  if (!response.ok) {
-    let message =
-      data?.message ||
-      data?.error ||
-      data?.errors?.[0]?.message;
-
-    if (Array.isArray(data?.errors)) {
-      const messages = data.errors
-        .map(error => {
-          if (typeof error === "string") {
-            return error;
-          }
-
-          return (
-            error?.message ||
-            error?.error ||
-            null
-          );
-        })
-        .filter(Boolean);
-
-      if (messages.length) {
-        message = messages.join("; ");
-      }
-    }
-
-    throw new Error(
-      message ||
-        `SureVerification returned HTTP ${response.status}.`
-    );
-  }
-
-  return data;
 }
 
-/* =========================================================
-   AUTH
-========================================================= */
-
-async function getUser(accessToken) {
-  if (!accessToken) {
-    throw new Error(
-      "Authentication token is missing."
-    );
+async function getUser(token) {
+  if (!token) {
+    throw new Error("Authentication token is missing.");
   }
 
-  const response = await fetch(
+  const user = await requestJson(
     `${SUPABASE_URL}/auth/v1/user`,
     {
       headers: {
         apikey: SUPABASE_SERVICE_ROLE_KEY,
-        Authorization:
-          `Bearer ${accessToken}`,
+        Authorization: `Bearer ${token}`,
         Accept: "application/json"
       }
     }
   );
 
-  const data =
-    await response.json().catch(() => null);
-
-  if (!response.ok || !data?.id) {
-    throw new Error(
-      "Unable to authenticate user."
-    );
+  if (!user?.id) {
+    throw new Error("Unable to authenticate user.");
   }
 
-  return data;
+  return user;
 }
-
-/* =========================================================
-   GET ADMIN PRICE CONFIGURATION
-========================================================= */
 
 async function getConfiguredPrice({
   priceId,
   countryId,
   serviceName,
-  providerServer
+  serviceId,
+  server
 }) {
   const filters = [
     "is_active=eq.true",
     `country_id=eq.${enc(countryId)}`,
-    `provider_server=eq.${enc(providerServer)}`
+    `provider_server=eq.${enc(server)}`
   ];
 
   let rows = [];
@@ -216,86 +156,66 @@ async function getConfiguredPrice({
   if (priceId && isUuid(priceId)) {
     rows = await supabase(
       `product_prices?id=eq.${enc(priceId)}` +
-        `&${filters.join("&")}` +
-        `&select=*`
+      `&${filters.join("&")}&select=*`
     );
   }
 
-  if (!rows.length && serviceName) {
+  if (!rows?.length && serviceName) {
     rows = await supabase(
-      `product_prices?service_name=ilike.${enc(
-        serviceName
-      )}` +
-        `&${filters.join("&")}` +
-        `&select=*` +
-        `&limit=1`
+      `product_prices?service_name=ilike.${enc(serviceName)}` +
+      `&${filters.join("&")}&select=*&limit=2`
     );
   }
 
-  if (!Array.isArray(rows) || !rows[0]) {
+  if (!rows?.length && serviceId) {
+    rows = await supabase(
+      `product_prices?provider_service_id=eq.${enc(serviceId)}` +
+      `&${filters.join("&")}&select=*&limit=2`
+    );
+  }
+
+  if (!Array.isArray(rows) || rows.length === 0) {
     throw new Error(
-      `No active price configuration found for ${serviceName || "this service"} on ${providerServer}.`
+      `No active selling price found for ${serviceName || serviceId || "service"} on ${server}, country ${countryId}.`
+    );
+  }
+
+  if (rows.length > 1) {
+    throw new Error(
+      "Multiple matching price records found. Send the exact priceId from the selected service."
     );
   }
 
   const price = rows[0];
 
-  if (!price.country_id) {
+  if (!price.country_id || !price.service_name) {
     throw new Error(
-      "Country ID is missing from the price configuration."
+      "The saved price is missing country_id or service_name."
     );
   }
 
-  if (!price.service_name) {
+  if (num(price.selling_price) <= 0) {
     throw new Error(
-      "Service name is missing from the price configuration."
-    );
-  }
-
-  if (!price.provider_server) {
-    throw new Error(
-      "Provider server is missing from the price configuration."
-    );
-  }
-
-  const sellingPrice =
-    num(price.selling_price);
-
-  if (sellingPrice <= 0) {
-    throw new Error(
-      "Selling price is not configured for this service."
+      "Selling price is not configured. Ask the administrator to set a price."
     );
   }
 
   return price;
 }
 
-/* =========================================================
-   GET PROVIDER SERVICES
-========================================================= */
-
-async function getProviderServices(
-  server,
-  countryId
-) {
+async function getProviderServices(server, countryId) {
   const data = await sureRequest(
-    `/${server}/services?country_id=${enc(
-      countryId
-    )}`
+    `/${server}/services?country_id=${enc(countryId)}`
   );
 
   if (!Array.isArray(data?.services)) {
     throw new Error(
-      `No services were returned by ${server}.`
+      `Invalid services response from ${server}.`
     );
   }
 
   return data.services;
 }
-
-/* =========================================================
-   RESOLVE PROVIDER SERVICE
-========================================================= */
 
 async function resolveProviderService({
   server,
@@ -303,378 +223,186 @@ async function resolveProviderService({
   serviceName,
   configuredServiceId
 }) {
-  const services =
-    await getProviderServices(
-      server,
-      countryId
-    );
+  const services = await getProviderServices(
+    server,
+    countryId
+  );
 
   let match = null;
 
-  /*
-   * First match using service name.
-   */
-  if (serviceName) {
+  // Prefer the configured provider ID when available.
+  if (configuredServiceId) {
     match = services.find(service =>
-      sameText(
-        service?.name,
-        serviceName
-      )
+      sameText(service?.id, configuredServiceId)
     );
   }
 
-  /*
-   * Fallback to configured provider service ID.
-   */
-  if (!match && configuredServiceId) {
+  // Only fall back to name if the ID was not found.
+  if (!match && serviceName) {
     match = services.find(service =>
-      sameText(
-        service?.id,
-        configuredServiceId
-      )
+      sameText(service?.name, serviceName)
     );
   }
 
-  if (!match) {
+  if (!match?.id) {
     throw new Error(
-      `${serviceName || "This service"} is not available on ${server} for country ${countryId}.`
-    );
-  }
-
-  if (!match.id) {
-    throw new Error(
-      `Provider returned an invalid service ID for ${match.name || serviceName}.`
+      `Service "${serviceName || configuredServiceId}" was not found on ${server} for country ${countryId}.`
     );
   }
 
   return {
     id: String(match.id),
-    name:
-      match.name ||
-      serviceName ||
-      ""
+    name: match.name || serviceName || String(match.id)
   };
 }
-
-/* =========================================================
-   GET PROVIDER PRICE
-========================================================= */
 
 async function getProviderPrice({
   server,
   countryId,
-  providerServiceId
+  serviceId
 }) {
-  /*
-   * GLOBAL SERVER 2
-   */
-
   if (server === "global-server-2") {
-    const data =
-      await sureRequest(
-        "/global-server-2/price"
-      );
+    const data = await sureRequest(
+      "/global-server-2/price"
+    );
 
-    const prices =
-      Array.isArray(data?.prices)
-        ? data.prices
-        : [];
+    const prices = Array.isArray(data?.prices)
+      ? data.prices
+      : [];
 
-    const matching =
-      prices.filter(item =>
-        sameText(
-          item?.service?.id,
-          providerServiceId
-        )
-      );
+    const matches = prices.filter(item =>
+      sameText(item?.service?.id, serviceId) &&
+      num(item?.price) > 0 &&
+      num(item?.stocks) > 0
+    );
 
-    if (!matching.length) {
+    if (!matches.length) {
       throw new Error(
-        `No provider price was found for service ${providerServiceId} on Global Server 2.`
+        `No available price tier or stock for service ${serviceId} on Global Server 2.`
       );
     }
 
-    const available =
-      matching.filter(item =>
-        num(item?.stocks) > 0
-      );
+    // Select the cheapest available tier.
+    matches.sort((a, b) => num(a.price) - num(b.price));
 
-    if (!available.length) {
-      throw new Error(
-        `No stock is available for service ${providerServiceId} on Global Server 2.`
-      );
-    }
-
-    const selected =
-      available[0];
+    const selected = matches[0];
 
     return {
-      cost:
-        num(selected.price),
-
-      priceId:
-        selected.id != null
-          ? String(selected.id)
-          : null,
-
-      stocks:
-        num(selected.stocks)
+      cost: num(selected.price),
+      priceId: selected.id,
+      stocks: num(selected.stocks)
     };
   }
 
-  /*
-   * GLOBAL SERVER 1
-   * USA SERVER 1
-   * USA SERVER 2
-   */
+  const data = await sureRequest(
+    `/${server}/price?country_id=${enc(countryId)}` +
+    `&service=${enc(serviceId)}`
+  );
 
-  const data =
-    await sureRequest(
-      `/${server}/price` +
-        `?country_id=${enc(countryId)}` +
-        `&service=${enc(providerServiceId)}`
-    );
+  const providerPrice = data?.price;
 
-  const providerPrice =
-    data?.price;
-
-  if (!providerPrice) {
+  if (!providerPrice || num(providerPrice.price) <= 0) {
     throw new Error(
-      `Provider price was not returned by ${server}.`
+      `Provider returned no valid price from ${server}.`
     );
   }
-
-  const cost =
-    num(providerPrice.price);
-
-  if (cost <= 0) {
-    throw new Error(
-      `Provider returned an invalid price for ${providerServiceId} on ${server}.`
-    );
-  }
-
-  const stocks =
-    providerPrice?.service?.stocks;
 
   if (
-    stocks !== null &&
-    stocks !== undefined &&
-    num(stocks) <= 0
+    providerPrice.service?.stocks != null &&
+    num(providerPrice.service.stocks) <= 0
   ) {
-    throw new Error(
-      `No stock is available for this service on ${server}.`
-    );
+    throw new Error(`No stock is available on ${server}.`);
   }
 
   return {
-    cost,
-
+    cost: num(providerPrice.price),
     priceId: null,
-
-    stocks:
-      stocks == null
-        ? null
-        : num(stocks)
+    stocks: providerPrice.service?.stocks ?? null
   };
 }
-
-/* =========================================================
-   PURCHASE NUMBER
-========================================================= */
 
 async function purchaseNumber({
   server,
   countryId,
-  providerServiceId,
-  globalServer2PriceId
+  serviceId,
+  priceId
 }) {
-  /*
-   * GLOBAL SERVER 2
-   */
+  const params = new URLSearchParams({
+    country_id: String(countryId),
+    service: String(serviceId)
+  });
 
-  if (server === "global-server-2") {
-    const query =
-      `?country_id=${enc(countryId)}` +
-      `&service=${enc(providerServiceId)}` +
-      (
-        globalServer2PriceId != null
-          ? `&id=${enc(globalServer2PriceId)}`
-          : ""
-      );
-
-    return await sureRequest(
-      `/global-server-2/purchase${query}`,
-      {
-        method: "POST",
-
-        body: JSON.stringify({
-          country_id:
-            String(countryId),
-
-          service:
-            String(providerServiceId),
-
-          ...(globalServer2PriceId != null
-            ? {
-                id:
-                  globalServer2PriceId
-              }
-            : {})
-        })
-      }
-    );
+  if (
+    server === "global-server-2" &&
+    priceId != null
+  ) {
+    params.set("id", String(priceId));
   }
 
-  /*
-   * GLOBAL SERVER 1
-   * USA SERVER 1
-   * USA SERVER 2
-   */
-
-  return await sureRequest(
-    `/${server}/purchase` +
-      `?country_id=${enc(countryId)}` +
-      `&service=${enc(providerServiceId)}`,
-    {
-      method: "POST"
-    }
+  // All four purchase endpoints receive the required query parameters.
+  return sureRequest(
+    `/${server}/purchase?${params.toString()}`,
+    { method: "POST" }
   );
 }
-
-/* =========================================================
-   EXTRACT PROVIDER RESPONSE
-========================================================= */
 
 function extractVerification(data) {
   const verification =
     data?.verification ||
     data?.data ||
-    data ||
-    null;
-
-  if (!verification) {
-    throw new Error(
-      "Provider returned an empty purchase response."
-    );
-  }
+    data;
 
   const phoneNumber =
     verification?.number ||
     verification?.phone_number ||
-    verification?.phone ||
-    data?.number ||
-    data?.phone_number ||
-    null;
+    verification?.phone;
 
-  const providerOrderId =
-    verification?.request_id != null
-      ? String(
-          verification.request_id
-        )
-      : verification?.id != null
-      ? String(verification.id)
-      : data?.request_id != null
-      ? String(data.request_id)
-      : data?.id != null
-      ? String(data.id)
-      : null;
+  const orderId =
+    verification?.request_id ??
+    verification?.id;
 
-  const status =
-    verification?.status ||
-    data?.status ||
-    "active";
-
-  if (!phoneNumber) {
+  if (!phoneNumber || orderId == null) {
     throw new Error(
-      "Provider did not return a phone number."
-    );
-  }
-
-  if (!providerOrderId) {
-    throw new Error(
-      "Provider did not return a request/order ID."
+      "The provider response did not contain both a phone number and an order ID. Check the provider response before retrying."
     );
   }
 
   return {
-    phoneNumber:
-      String(phoneNumber),
-
-    providerOrderId,
-
-    status,
-
-    raw: data
+    phoneNumber: String(phoneNumber),
+    providerOrderId: String(orderId),
+    status: verification?.status || "active"
   };
 }
 
-/* =========================================================
-   WALLET
-========================================================= */
-
 async function getWallet(userId) {
-  /*
-   * wallets has:
-   *
-   * user_id
-   * balance
-   * created_at
-   * updated_at
-   *
-   * There is NO wallets.id.
-   */
+  const rows = await supabase(
+    `wallets?user_id=eq.${enc(userId)}` +
+    `&select=user_id,balance,created_at,updated_at&limit=1`
+  );
 
-  const rows =
-    await supabase(
-      `wallets?user_id=eq.${enc(userId)}` +
-        `&select=user_id,balance,created_at,updated_at` +
-        `&limit=1`
-    );
-
-  if (!Array.isArray(rows) ||
-      !rows[0]) {
-    throw new Error(
-      "Wallet account was not found."
-    );
+  if (!Array.isArray(rows) || !rows[0]) {
+    throw new Error("Wallet account was not found.");
   }
 
   return rows[0];
 }
 
-async function updateWallet(
-  userId,
-  balance
-) {
-  const rows =
-    await supabase(
-      `wallets?user_id=eq.${enc(userId)}`,
-      {
-        method: "PATCH",
+async function updateWallet(userId, balance) {
+  const rows = await supabase(
+    `wallets?user_id=eq.${enc(userId)}`,
+    {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ balance })
+    }
+  );
 
-        headers: {
-          Prefer:
-            "return=representation"
-        },
-
-        body: JSON.stringify({
-          balance
-        })
-      }
-    );
-
-  if (!Array.isArray(rows) ||
-      !rows[0]) {
-    throw new Error(
-      "Wallet balance could not be updated."
-    );
+  if (!Array.isArray(rows) || !rows[0]) {
+    throw new Error("Wallet balance could not be updated.");
   }
 
   return rows[0];
 }
-
-/* =========================================================
-   WALLET TRANSACTION
-========================================================= */
 
 async function createWalletTransaction({
   userId,
@@ -683,493 +411,256 @@ async function createWalletTransaction({
   balanceAfter,
   description
 }) {
-  /*
-   * IMPORTANT:
-   *
-   * Your database CHECK constraint allows:
-   *
-   * deposit
-   * number_purchase
-   * refund
-   * adjustment
-   *
-   * Therefore the correct type is:
-   * number_purchase
-   */
-
-  await supabase(
-    "wallet_transactions",
-    {
-      method: "POST",
-
-      headers: {
-        Prefer:
-          "return=minimal"
-      },
-
-      body: JSON.stringify({
-        user_id:
-          userId,
-
-        type:
-          "number_purchase",
-
-        amount:
-          amount,
-
-        balance_before:
-          balanceBefore,
-
-        balance_after:
-          balanceAfter,
-
-        reference_id:
-          null,
-
-        description:
-          description
-      })
-    }
-  );
+  return supabase("wallet_transactions", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      user_id: userId,
+      type: "number_purchase",
+      amount,
+      balance_before: balanceBefore,
+      balance_after: balanceAfter,
+      reference_id: null,
+      description
+    })
+  });
 }
-
-/* =========================================================
-   CREATE ORDER
-========================================================= */
 
 async function createOrder({
   userId,
-  providerOrderId,
+  verification,
   price,
   providerCost,
   customerPrice,
-  phoneNumber,
-  status
+  server
 }) {
-  const profit =
-    customerPrice -
-    providerCost;
+  const rows = await supabase("orders", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      user_id: userId,
+      provider_order_id: verification.providerOrderId,
+      service_country_price_id:
+        price.service_country_price_id || null,
+      service_name: price.service_name,
+      country_name: price.country_name || null,
+      provider_cost: providerCost,
+      customer_price: customerPrice,
+      profit: customerPrice - providerCost,
+      status: verification.status,
+      phone_number: verification.phoneNumber
+    })
+  });
 
-  const rows =
-    await supabase(
-      "orders",
-      {
-        method: "POST",
-
-        headers: {
-          Prefer:
-            "return=representation"
-        },
-
-        body: JSON.stringify({
-          user_id:
-            userId,
-
-          provider_order_id:
-            providerOrderId,
-
-          service_country_price_id:
-            price.service_country_price_id ||
-            null,
-
-          service_name:
-            price.service_name ||
-            null,
-
-          country_name:
-            price.country_name ||
-            null,
-
-          provider_cost:
-            providerCost,
-
-          customer_price:
-            customerPrice,
-
-          profit:
-            profit,
-
-          status:
-            status,
-
-          phone_number:
-            phoneNumber
-        })
-      }
-    );
-
-  return Array.isArray(rows)
-    ? rows[0] || null
-    : null;
+  return Array.isArray(rows) ? rows[0] || null : null;
 }
 
-/* =========================================================
-   MAIN API HANDLER
-========================================================= */
-
-export default async function handler(
-  req,
-  res
-) {
+export default async function handler(req, res) {
   if (req.method !== "POST") {
+    res.setHeader("Allow", "POST");
     return res.status(405).json({
       success: false,
-      error:
-        "Method not allowed."
+      error: "Method not allowed."
     });
   }
 
   try {
-    /* -----------------------------------------
-       AUTHENTICATION
-    ----------------------------------------- */
+    const authorization = req.headers.authorization || "";
+    const token = authorization.startsWith("Bearer ")
+      ? authorization.slice(7)
+      : null;
 
-    const authorization =
-      req.headers.authorization ||
-      "";
-
-    const accessToken =
-      authorization.startsWith(
-        "Bearer "
-      )
-        ? authorization.slice(7)
-        : null;
-
-    const user =
-      await getUser(accessToken);
-
-    /* -----------------------------------------
-       REQUEST DATA
-    ----------------------------------------- */
-
-    const body =
-      req.body || {};
+    const user = await getUser(token);
+    const body = req.body || {};
 
     const priceId =
-      body.priceId ||
-      body.productPriceId ||
-      null;
+      body.priceId || body.productPriceId || null;
 
     const countryId =
-      body.countryId ||
-      body.country_id ||
-      null;
+      body.countryId ?? body.country_id ?? null;
 
     const serviceId =
-      body.serviceId ||
-      body.service_id ||
-      null;
+      body.serviceId ?? body.service_id ?? null;
 
     const serviceName =
-      body.serviceName ||
-      body.service_name ||
-      null;
+      body.serviceName ?? body.service_name ?? null;
 
-    const providerServer =
-      body.providerServer ||
-      body.provider_server ||
-      null;
+    const server = clean(
+      body.providerServer ?? body.provider_server
+    ).toLowerCase();
 
-    if (!countryId) {
+    if (!countryId || !clean(countryId)) {
       return res.status(400).json({
         success: false,
-        error:
-          "Country ID is required."
+        error: "Country ID is required."
       });
     }
 
-    if (!serviceName &&
-        !serviceId) {
+    if (!serviceId && !serviceName) {
       return res.status(400).json({
         success: false,
-        error:
-          "Service ID or service name is required."
+        error: "Service ID or service name is required."
       });
     }
-
-    if (!providerServer) {
-      return res.status(400).json({
-        success: false,
-        error:
-          "Provider server is required."
-      });
-    }
-
-    const server =
-      clean(providerServer)
-        .toLowerCase();
 
     if (!VALID_SERVERS.has(server)) {
       return res.status(400).json({
         success: false,
-        error:
-          `Invalid provider server: ${server}`
+        error: `Invalid provider server: ${server || "(missing)"}.`
       });
     }
 
-    /* -----------------------------------------
-       LOAD SELLING PRICE
-    ----------------------------------------- */
+    const price = await getConfiguredPrice({
+      priceId,
+      countryId,
+      serviceName,
+      serviceId,
+      server
+    });
 
-    const price =
-      await getConfiguredPrice({
-        priceId,
+    const providerCountryId = String(price.country_id);
 
-        countryId,
+    const providerService = await resolveProviderService({
+      server,
+      countryId: providerCountryId,
+      serviceName: price.service_name || serviceName,
+      configuredServiceId:
+        price.provider_service_id || serviceId
+    });
 
-        serviceName,
+    const providerPrice = await getProviderPrice({
+      server,
+      countryId: providerCountryId,
+      serviceId: providerService.id
+    });
 
-        providerServer:
-          server
-      });
+    const providerCost = num(providerPrice.cost);
+    const customerPrice = num(price.selling_price);
 
-    /* -----------------------------------------
-       RESOLVE PROVIDER SERVICE ID
-    ----------------------------------------- */
-
-    const providerService =
-      await resolveProviderService({
-        server,
-
-        countryId:
-          String(price.country_id),
-
-        serviceName:
-          price.service_name ||
-          serviceName,
-
-        configuredServiceId:
-          price.provider_service_id ||
-          serviceId
-      });
-
-    const actualProviderServiceId =
-      providerService.id;
-
-    /* -----------------------------------------
-       GET PROVIDER COST
-    ----------------------------------------- */
-
-    const providerPrice =
-      await getProviderPrice({
-        server,
-
-        countryId:
-          String(price.country_id),
-
-        providerServiceId:
-          actualProviderServiceId
-      });
-
-    const providerCost =
-      num(providerPrice.cost);
-
-    if (providerCost <= 0) {
-      throw new Error(
-        "Provider returned an invalid price."
-      );
+    if (providerCost <= 0 || customerPrice <= 0) {
+      throw new Error("Provider cost or selling price is invalid.");
     }
 
-    /* -----------------------------------------
-       CUSTOMER PRICE
-    ----------------------------------------- */
+    const wallet = await getWallet(user.id);
+    const balanceBefore = num(wallet.balance);
 
-    const customerPrice =
-      num(price.selling_price);
-
-    if (customerPrice <= 0) {
-      throw new Error(
-        "Selling price is not configured."
-      );
-    }
-
-    /* -----------------------------------------
-       WALLET CHECK
-    ----------------------------------------- */
-
-    const wallet =
-      await getWallet(user.id);
-
-    const balanceBefore =
-      num(wallet.balance);
-
-    if (
-      balanceBefore <
-      customerPrice
-    ) {
+    if (balanceBefore < customerPrice) {
       return res.status(400).json({
         success: false,
-
-        error:
-          "Insufficient wallet balance.",
-
-        balance:
-          balanceBefore,
-
-        required:
-          customerPrice
+        error: "Insufficient wallet balance.",
+        balance: balanceBefore,
+        required: customerPrice
       });
     }
 
-    /* -----------------------------------------
-       PURCHASE NUMBER
-    ----------------------------------------- */
+    /*
+     * Purchase first. Do not debit the wallet when the provider
+     * rejects the request or fails to return a valid number.
+     */
+    const providerResponse = await purchaseNumber({
+      server,
+      countryId: providerCountryId,
+      serviceId: providerService.id,
+      priceId: providerPrice.priceId
+    });
 
-    const providerResponse =
-      await purchaseNumber({
-        server,
+    const verification = extractVerification(providerResponse);
 
-        countryId:
-          String(price.country_id),
+    /*
+     * Re-read the wallet immediately before attempting the debit.
+     * For production-grade concurrency protection, replace this
+     * read/update sequence with a database RPC transaction that
+     * atomically checks and deducts the balance.
+     */
+    const latestWallet = await getWallet(user.id);
+    const latestBalance = num(latestWallet.balance);
 
-        providerServiceId:
-          actualProviderServiceId,
-
-        globalServer2PriceId:
-          providerPrice.priceId
-      });
-
-    /* -----------------------------------------
-       READ PROVIDER RESPONSE
-    ----------------------------------------- */
-
-    const verification =
-      extractVerification(
-        providerResponse
+    if (latestBalance < customerPrice) {
+      console.error(
+        "Number purchased but wallet balance changed before debit.",
+        { userId: user.id, server, providerOrderId: verification.providerOrderId }
       );
 
-    /* -----------------------------------------
-       DEDUCT WALLET
-    ----------------------------------------- */
+      return res.status(409).json({
+        success: false,
+        error:
+          "The provider issued a number, but your wallet balance changed before payment could be recorded. Contact support and provide the provider order ID.",
+        providerOrderId: verification.providerOrderId,
+        number: verification.phoneNumber
+      });
+    }
 
-    const balanceAfter =
-      balanceBefore -
-      customerPrice;
+    const balanceAfter = latestBalance - customerPrice;
 
-    await updateWallet(
-      user.id,
-      balanceAfter
-    );
+    await updateWallet(user.id, balanceAfter);
 
-    /* -----------------------------------------
-       RECORD WALLET TRANSACTION
-    ----------------------------------------- */
-
-    await createWalletTransaction({
-      userId:
-        user.id,
-
-      amount:
-        customerPrice,
-
-      balanceBefore:
-        balanceBefore,
-
-      balanceAfter:
+    try {
+      await createWalletTransaction({
+        userId: user.id,
+        amount: customerPrice,
+        balanceBefore: latestBalance,
         balanceAfter,
-
-      description:
-        `Number purchase - ${providerService.name} - ${price.country_name} - ${server}`
-    });
-
-    /* -----------------------------------------
-       RECORD ORDER
-    ----------------------------------------- */
-
-    const order =
-      await createOrder({
-        userId:
-          user.id,
-
-        providerOrderId:
-          verification.providerOrderId,
-
-        price:
-          price,
-
-        providerCost:
-          providerCost,
-
-        customerPrice:
-          customerPrice,
-
-        phoneNumber:
-          verification.phoneNumber,
-
-        status:
-          verification.status
+        description:
+          `Number purchase - ${providerService.name} - ${price.country_name || providerCountryId} - ${server}`
       });
 
-    /* -----------------------------------------
-       SUCCESS
-    ----------------------------------------- */
+      await createOrder({
+        userId: user.id,
+        verification,
+        price,
+        providerCost,
+        customerPrice,
+        server
+      });
+    } catch (recordError) {
+      /*
+       * Do not silently refund or retry a provider purchase:
+       * it has already succeeded. Log the order ID for reconciliation.
+       */
+      console.error("PURCHASE RECORDING ERROR:", {
+        message: recordError?.message,
+        userId: user.id,
+        providerOrderId: verification.providerOrderId,
+        server
+      });
+
+      return res.status(500).json({
+        success: false,
+        error:
+          "The provider issued the number, but saving its records failed. Contact support before retrying.",
+        providerOrderId: verification.providerOrderId,
+        number: verification.phoneNumber
+      });
+    }
 
     return res.status(200).json({
-      success:
-        true,
-
-      message:
-        "Number purchased successfully.",
-
-      order,
-
+      success: true,
+      message: "Number purchased successfully.",
       verification: {
-        request_id:
-          verification.providerOrderId,
-
-        number:
-          verification.phoneNumber,
-
-        service:
-          providerService.name,
-
-        provider_service_id:
-          actualProviderServiceId,
-
-        status:
-          verification.status,
-
-        provider_server:
-          server
+        request_id: verification.providerOrderId,
+        number: verification.phoneNumber,
+        service: providerService.name,
+        provider_service_id: providerService.id,
+        status: verification.status,
+        provider_server: server
       },
-
       pricing: {
-        provider_cost:
-          providerCost,
-
-        selling_price:
-          customerPrice,
-
-        profit:
-          customerPrice -
-          providerCost
+        provider_cost: providerCost,
+        selling_price: customerPrice,
+        profit: customerPrice - providerCost
       },
-
       wallet: {
-        balance_before:
-          balanceBefore,
-
-        amount:
-          customerPrice,
-
-        balance_after:
-          balanceAfter
+        balance_before: latestBalance,
+        amount: customerPrice,
+        balance_after: balanceAfter
       }
     });
-
   } catch (error) {
-    console.error(
-      "ORDER PURCHASE ERROR:",
-      error
-    );
+    console.error("ORDER PURCHASE ERROR:", error);
 
     return res.status(500).json({
-      success:
-        false,
-
-      error:
-        error?.message ||
-        "Unable to purchase number."
+      success: false,
+      error: error?.message || "Unable to purchase number."
     });
   }
 }
