@@ -47,11 +47,14 @@ export async function sureVerificationRequest(
   options = {}
 ) {
   const apiKey =
-    process.env.SUREVERIFICATION_API_KEY;
+    process.env.SUREVERIFICATIONS_API_KEY ||
+    process.env.SUREVERIFICATION_API_KEY ||
+    process.env.SURE_VERIFICATION_API_KEY ||
+    process.env.SURE_API_KEY;
 
   if (!apiKey) {
     throw new Error(
-      "SUREVERIFICATION_API_KEY is not configured."
+      "SUREVERIFICATIONS_API_KEY (or a supported SureVerification key alias) is not configured."
     );
   }
 
