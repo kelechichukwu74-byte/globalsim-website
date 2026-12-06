@@ -2,7 +2,7 @@
 
 const SUPABASE_URL =
   process.env.SUPABASE_URL ||
-  "https://jvfpbqzndxqzvsygqvpg.supabase.co";
+  "https://rfitbmkizfmwfqqskwhy.supabase.co";
 
 const SUPABASE_PUBLISHABLE_KEY =
   process.env.SUPABASE_ANON_KEY ||
@@ -142,7 +142,10 @@ async function providerSms(
   verificationId
 ) {
   const apiKey =
-    process.env.SUREVERIFICATION_API_KEY;
+    process.env.SUREVERIFICATIONS_API_KEY ||
+    process.env.SUREVERIFICATION_API_KEY ||
+    process.env.SURE_VERIFICATION_API_KEY ||
+    process.env.SURE_API_KEY;
 
   if (!apiKey) {
     throw new Error(
@@ -337,10 +340,14 @@ export default async function handler(
       });
     }
 
+    // Older orders stored the provider request ID only in
+    // provider_order_id. New orders now write both columns.
     const verificationId =
-      order.provider_verification_id
+      order.provider_verification_id ||
+      order.provider_order_id
         ? String(
-            order.provider_verification_id
+            order.provider_verification_id ||
+            order.provider_order_id
           )
         : null;
 
